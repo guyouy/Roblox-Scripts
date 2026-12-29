@@ -1,0 +1,934 @@
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+local VirtualInput = game:GetService("VirtualInputManager")
+
+local localPlayer = Players.LocalPlayer
+local character = localPlayer.Character or localPlayer.CharacterAdded:Wait()
+local camera = Workspace.CurrentCamera
+
+local FOV = 150
+local FOV_COLOR = Color3.fromRGB(255, 255, 255)
+local TARGET_PART = "Head"
+local TARGET_PARTS = {"Head", "HumanoidRootPart"}
+local TARGET_NAMES = {Head = "HEAD", HumanoidRootPart = "BODY"}
+local targetIndex = 1
+local hitChance = 100
+
+local VISIBLE_COLOR = Color3.fromRGB(0, 255, 0)
+local HIDDEN_COLOR = Color3.fromRGB(255, 0, 0)
+local WALLHACK_ENABLED = true
+
+local silentAimEnabled = false
+local fovCircleEnabled = true
+local laserEnabled = false
+local crosshairEnabled = false
+local triggerbotEnabled = false
+local infAmmoEnabled = false
+
+local hasDrawing = false
+local hasHookmetamethod = false
+local hasHookfunction = false
+local hasReplaceclosure = false
+local hasCheckcaller = false
+local hasNewcclosure = false
+
+pcall(function()
+    if Drawing and Drawing.new then
+        local test = Drawing.new("Line")
+        if test then
+            hasDrawing = true
+            test:Remove()
+        end
+    end
+end)
+pcall(function() hasHookmetamethod = type(hookmetamethod) == "function" end)
+pcall(function() hasHookfunction = type(hookfunction) == "function" end)
+pcall(function() hasReplaceclosure = type(replaceclosure) == "function" end)
+pcall(function() hasCheckcaller = type(checkcaller) == "function" end)
+pcall(function() hasNewcclosure = type(newcclosure) == "function" end)
+
+local canHook = hasCheckcaller and hasNewcclosure and (hasHookmetamethod or hasHookfunction or hasReplaceclosure)
+
+local WEAPON_NAMES = {
+    "Revolver", "Winchester", "Rifle", "Colt", "Peacemaker",
+    "Deringer", "Derringer", "Shotgun", "Gun", "Pistol", "Carbine"
+}
+
+local currentGunPoint = nil
+
+local function findGunPoint()
+    if not character then return nil end
+    for _, name in ipairs(WEAPON_NAMES) do
+        local weapon = character:FindFirstChild(name)
+        if weapon then
+            for _, desc in ipairs(weapon:GetDescendants()) do
+                if desc:IsA("Attachment") and string.lower(desc.Name):find("gunpoint") then
+                    return desc
+                end
+            end
+        end
+    end
+    for _, child in ipairs(character:GetChildren()) do
+        if child:IsA("Tool") then
+            for _, desc in ipairs(child:GetDescendants()) do
+                if desc:IsA("Attachment") and string.lower(desc.Name):find("gunpoint") then
+                    return desc
+                end
+            end
+        end
+    end
+    local backpack = localPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, tool in ipairs(backpack:GetChildren()) do
+            if tool:IsA("Tool") then
+                for _, desc in ipairs(tool:GetDescendants()) do
+                    if desc:IsA("Attachment") and string.lower(desc.Name):find("gunpoint") then
+                        return desc
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function updateGunPoint()
+    local gp = findGunPoint()
+    if gp then
+        currentGunPoint = gp
+    end
+    return gp
+end
+
+task.spawn(function()
+    while task.wait(2) do
+        pcall(updateGunPoint)
+    end
+end)
+
+character.ChildAdded:Connect(function(child)
+    if child:IsA("Tool") or child:IsA("Model") then
+        task.wait(0.1)
+        pcall(updateGunPoint)
+    end
+end)
+
+-- ==================== DRAWING ====================
+local LASER_COLOR = Color3.fromRGB(255, 255, 0)
+local laserLines = {}
+local crosshairParts = {}
+
+if hasDrawing then
+    pcall(function()
+        local function makeLine(thickness, transparency)
+            local line = Drawing.new("Line")
+            line.Thickness = thickness
+            line.Transparency = transparency
+            line.Color = LASER_COLOR
+            line.Visible = false
+            return line
+        end
+        local function makeCircle(radius, transparency)
+            local circle = Drawing.new("Circle")
+            circle.Radius = radius
+            circle.Thickness = 1
+            circle.Transparency = transparency
+            circle.Filled = true
+            circle.NumSides = 64
+            circle.Color = LASER_COLOR
+            circle.Visible = false
+            return circle
+        end
+        laserLines = {
+            makeLine(10, 0.12),
+            makeLine(5, 0.35),
+            makeLine(2, 0.7),
+            makeLine(1, 1)
+        }
+        crosshairParts = {
+            makeCircle(6, 0.12),
+            makeCircle(4, 0.35),
+            makeCircle(2.5, 0.75),
+            makeCircle(1, 1)
+        }
+    end)
+end
+
+local fovCircle = nil
+if hasDrawing then
+    pcall(function()
+        fovCircle = Drawing.new("Circle")
+        fovCircle.Thickness = 1
+        fovCircle.NumSides = 100
+        fovCircle.Radius = FOV
+        fovCircle.Filled = false
+        fovCircle.Visible = false
+        fovCircle.Transparency = 1
+        fovCircle.Color = FOV_COLOR
+    end)
+end
+
+local function setLaserVisible(visible)
+    for _, line in ipairs(laserLines) do line.Visible = visible end
+end
+
+local function setCrosshairVisible(visible)
+    for _, circle in ipairs(crosshairParts) do circle.Visible = visible end
+end
+
+local function setDrawingColor(color)
+    for _, line in ipairs(laserLines) do line.Color = color end
+    for _, circle in ipairs(crosshairParts) do circle.Color = color end
+end
+
+local function hideAllDrawings()
+    setLaserVisible(false)
+    setCrosshairVisible(false)
+    if fovCircle then fovCircle.Visible = false end
+end
+
+-- ==================== RAYCAST ====================
+local rayParams = RaycastParams.new()
+pcall(function()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+end)
+if character then
+    rayParams.FilterDescendantsInstances = {character}
+end
+rayParams.RespectCanCollide = true
+
+
+local function getPlayerFromPart(part)
+    if not part then return nil end
+    local current = part
+    while current and current ~= Workspace and current ~= game do
+        if current:IsA("Model") then
+            if current ~= character then
+                if current:FindFirstChildOfClass("Humanoid") or Players:GetPlayerFromCharacter(current) then
+                    return current
+                end
+            else
+                return nil
+            end
+        end
+        current = current.Parent
+    end
+    return nil
+end
+
+local function worldToScreen(position)
+    local screenPos, onScreen = camera:WorldToViewportPoint(position)
+    return Vector2.new(screenPos.X, screenPos.Y), onScreen
+end
+
+local function getAimCenter()
+    return UserInputService:GetMouseLocation()
+end
+
+local function getAimRay()
+    local gp = updateGunPoint() or currentGunPoint
+    if gp and gp.Parent then
+        return gp.WorldPosition, gp.WorldCFrame.LookVector
+    end
+    local cam = Workspace.CurrentCamera
+    if cam then
+        local m = UserInputService:GetMouseLocation()
+        local ray = cam:ViewportPointToRay(m.X, m.Y)
+        return ray.Origin, ray.Direction.Unit
+    end
+    return nil, nil
+end
+
+-- ==================== WALLHACK (Highlight) ====================
+local highlights = {}
+
+local function isTargetVisible(targetChar)
+    local myChar = localPlayer.Character
+    if not myChar then return false end
+    local myRoot = myChar:FindFirstChild("HumanoidRootPart")
+    local targetRoot = targetChar:FindFirstChild("HumanoidRootPart")
+    if not myRoot or not targetRoot then return false end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {myChar, targetChar}
+    local result = Workspace:Raycast(myRoot.Position, targetRoot.Position - myRoot.Position, params)
+    return result == nil
+end
+
+local function createHighlight(targetPlayer)
+    if highlights[targetPlayer] then return end
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "ESP_" .. targetPlayer.Name
+    highlight.FillColor = HIDDEN_COLOR
+    highlight.FillTransparency = 1
+    highlight.OutlineColor = HIDDEN_COLOR
+    highlight.OutlineTransparency = 0
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.Adornee = nil
+    highlight.Parent = CoreGui
+    highlights[targetPlayer] = highlight
+end
+
+local function removeHighlight(targetPlayer)
+    local h = highlights[targetPlayer]
+    if h then
+        h:Destroy()
+        highlights[targetPlayer] = nil
+    end
+end
+
+for _, p in pairs(Players:GetPlayers()) do
+    if p ~= localPlayer then createHighlight(p) end
+end
+Players.PlayerAdded:Connect(function(p)
+    if p ~= localPlayer then createHighlight(p) end
+end)
+Players.PlayerRemoving:Connect(function(p)
+    removeHighlight(p)
+end)
+
+-- ==================== SILENT AIM ====================
+local targetPart = nil
+local lastTargetUpdate = 0
+local hookInstalled = false
+local originalRaycast = nil
+
+local function randomHit()
+    local chance = math.clamp(tonumber(hitChance) or 100, 0, 100)
+    return (math.random(1, 100) <= chance)
+end
+
+local function argsMatch(args, config)
+    local count = 0
+    if #args < config.ArgCountRequired then return false end
+    for i, v in next, args do
+        if typeof(v) == config.Args[i] then
+            count = count + 1
+        end
+    end
+    return count >= config.ArgCountRequired
+end
+
+local function redirectDirection(origin, target)
+    return (target - origin).Unit * 1000
+end
+
+local RAYCAST_CONFIG = {
+    Raycast = {
+        ArgCountRequired = 3,
+        Args = {"Instance", "Vector3", "Vector3", "RaycastParams"}
+    }
+}
+
+local function installHook()
+    if not canHook or hookInstalled then return hookInstalled end
+
+    if hasHookmetamethod then
+        local ok = pcall(function()
+            originalRaycast = hookmetamethod(game, "__namecall", newcclosure(function(...)
+                local args = {...}
+                local self = args[1]
+                local method = getnamecallmethod()
+                local hit = randomHit()
+
+                if silentAimEnabled and not checkcaller() and self == Workspace and hit and method == "Raycast" and targetPart then
+                    if argsMatch(args, RAYCAST_CONFIG.Raycast) then
+                        local origin = args[2]
+                        args[3] = redirectDirection(origin, targetPart.Position)
+                        return originalRaycast(unpack(args))
+                    end
+                end
+                return originalRaycast(...)
+            end))
+        end)
+        hookInstalled = ok and originalRaycast ~= nil
+    end
+
+    if not hookInstalled and hasHookfunction then
+        local ok = pcall(function()
+            local old
+            old = hookfunction(Workspace.Raycast, newcclosure(function(self, origin, direction, params)
+                if silentAimEnabled and not checkcaller() and self == Workspace and targetPart then
+                    if argsMatch({self, origin, direction, params}, RAYCAST_CONFIG.Raycast) then
+                        return old(self, origin, redirectDirection(origin, targetPart.Position), params)
+                    end
+                end
+                return old(self, origin, direction, params)
+            end))
+            originalRaycast = old
+        end)
+        hookInstalled = ok and originalRaycast ~= nil
+    end
+
+    if not hookInstalled and hasReplaceclosure then
+        local ok = pcall(function()
+            local old = Workspace.Raycast
+            local newFn = newcclosure(function(self, origin, direction, params)
+                if silentAimEnabled and not checkcaller() and self == Workspace and targetPart then
+                    if argsMatch({self, origin, direction, params}, RAYCAST_CONFIG.Raycast) then
+                        return old(self, origin, redirectDirection(origin, targetPart.Position), params)
+                    end
+                end
+                return old(self, origin, direction, params)
+            end)
+            replaceclosure(old, newFn)
+            originalRaycast = old
+        end)
+        hookInstalled = ok and originalRaycast ~= nil
+    end
+
+    return hookInstalled
+end
+
+local function updateTarget()
+    if not silentAimEnabled then
+        targetPart = nil
+        return
+    end
+    local now = os.clock()
+    if (now - lastTargetUpdate) < 0.1 then return end
+    lastTargetUpdate = now
+
+    local aimCenter = getAimCenter()
+    local closest = nil
+    local closestDist = FOV
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p == localPlayer then continue end
+        local char = p.Character
+        if not char then continue end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then continue end
+        local part = char:FindFirstChild(TARGET_PART) or char:FindFirstChild("HumanoidRootPart")
+        if not part then continue end
+        local screenPos, onScreen = camera:WorldToViewportPoint(part.Position)
+        if not onScreen then continue end
+        local dist = (Vector2.new(screenPos.X, screenPos.Y) - aimCenter).Magnitude
+        if dist <= closestDist then
+            closestDist = dist
+            closest = part
+        end
+    end
+    targetPart = closest
+end
+
+-- ==================== INF AMMO (best effort) ====================
+local function isAmmoName(name)
+    local n = string.lower(tostring(name or ""))
+    return n:find("ammo", 1, true)
+        or n:find("clip", 1, true)
+        or n:find("mag", 1, true)
+        or n:find("bullet", 1, true)
+        or n:find("round", 1, true)
+        or n:find("shell", 1, true)
+end
+
+local function fillAmmoContainer(container)
+    if not container then return end
+    for _, d in ipairs(container:GetDescendants()) do
+        if d:IsA("NumberValue") or d:IsA("IntValue") then
+            if isAmmoName(d.Name) then
+                pcall(function()
+                    if d.Value < 999 then d.Value = 999 end
+                end)
+            end
+        end
+    end
+    pcall(function()
+        for attrName, attrVal in pairs(container:GetAttributes()) do
+            if type(attrVal) == "number" and isAmmoName(attrName) then
+                if attrVal < 999 then container:SetAttribute(attrName, 999) end
+            end
+        end
+    end)
+end
+
+local function applyInfAmmo()
+    if not infAmmoEnabled then return end
+    local char = localPlayer.Character
+    if char then
+        for _, child in ipairs(char:GetChildren()) do
+            if child:IsA("Tool") then
+                fillAmmoContainer(child)
+            end
+        end
+    end
+    local backpack = localPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, tool in ipairs(backpack:GetChildren()) do
+            if tool:IsA("Tool") then
+                fillAmmoContainer(tool)
+            end
+        end
+    end
+end
+
+task.spawn(function()
+    while task.wait(0.35) do
+        if destroyed then break end
+        if infAmmoEnabled then
+            pcall(applyInfAmmo)
+        end
+    end
+end)
+
+-- ==================== TRIGGERBOT ====================
+local triggerLastFire = 0
+
+local function triggerClick()
+    if type(mouse1click) == "function" then
+        local ok = pcall(mouse1click)
+        if ok then return end
+    end
+
+    if type(mouse1press) == "function" and type(mouse1release) == "function" then
+        task.spawn(function()
+            pcall(mouse1press)
+            task.wait(0.03)
+            pcall(mouse1release)
+        end)
+        return
+    end
+
+    task.spawn(function()
+        local pos = UserInputService:GetMouseLocation()
+        pcall(function()
+            VirtualInput:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
+            task.wait(0.03)
+            VirtualInput:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
+        end)
+    end)
+end
+
+-- ==================== CLEANUP / DESTRUCT ====================
+local destroyed = false
+local renderConn
+
+local function cleanup()
+    if destroyed then return end
+    destroyed = true
+
+    silentAimEnabled = false
+    triggerbotEnabled = false
+    laserEnabled = false
+    crosshairEnabled = false
+    fovCircleEnabled = false
+    WALLHACK_ENABLED = false
+    infAmmoEnabled = false
+    targetPart = nil
+
+    if renderConn then
+        pcall(function() renderConn:Disconnect() end)
+        renderConn = nil
+    end
+
+    hideAllDrawings()
+    pcall(function()
+        for _, line in ipairs(laserLines) do line:Remove() end
+        for _, circle in ipairs(crosshairParts) do circle:Remove() end
+        if fovCircle then fovCircle:Remove() end
+    end)
+
+    for p, h in pairs(highlights) do
+        pcall(function() h:Destroy() end)
+        highlights[p] = nil
+    end
+end
+
+-- ==================== RAYFIELD UI ====================
+local window = Rayfield:CreateWindow({
+    name = "guyouy Overlay",
+    subtitle = "Silent Aim / ESP / Quickdraw",
+    sidebarLayout = true,
+})
+
+local combatTab = window:CreateTab({ name = "Combat", icon = 93364949241311 })
+local visualsTab = window:CreateTab({ name = "Lasers and ESP", icon = 93364949241311 })
+
+local statusText = combatTab:CreateText({
+    name = "Status",
+    text = canHook and "Silent aim hook available." or "Silent aim hook unavailable on this executor.",
+})
+
+local targetText = combatTab:CreateText({
+    name = "Target",
+    text = "Current: " .. (TARGET_NAMES[TARGET_PART] or TARGET_PART),
+})
+
+local wallhackToggle
+local silentToggle
+local fovToggle
+local laserToggle
+local crosshairToggle
+local triggerToggle
+local infAmmoToggle
+local fovSlider
+
+local function syncTargetText()
+    if targetText and targetText.Set then
+        targetText:Set("Current: " .. (TARGET_NAMES[TARGET_PART] or TARGET_PART))
+    end
+end
+
+local function cycleTarget()
+    targetIndex = (targetIndex % #TARGET_PARTS) + 1
+    TARGET_PART = TARGET_PARTS[targetIndex]
+    syncTargetText()
+end
+
+-- ==================== COMBAT TAB ====================
+silentToggle = combatTab:CreateToggle({
+    name = "Silent Aim",
+    value = silentAimEnabled,
+    callback = function(value)
+        local want = value == true
+        if want then
+            if not canHook then
+                silentAimEnabled = false
+                targetPart = nil
+                task.defer(function()
+                    if silentToggle then silentToggle:Set(false, true) end
+                end)
+                window:Notify({ title = "Silent Aim", content = "Hook functions not available.", duration = 3 })
+                return
+            end
+            if not hookInstalled then
+                local ok = installHook()
+                if not ok then
+                    silentAimEnabled = false
+                    canHook = false
+                    targetPart = nil
+                    task.defer(function()
+                        if silentToggle then silentToggle:Set(false, true) end
+                    end)
+                    window:Notify({ title = "Silent Aim", content = "Failed to install hook.", duration = 3 })
+                    return
+                end
+            end
+            silentAimEnabled = true
+        else
+            silentAimEnabled = false
+            targetPart = nil
+        end
+    end,
+})
+
+fovToggle = combatTab:CreateToggle({
+    name = "FOV Circle",
+    value = fovCircleEnabled,
+    callback = function(value)
+        fovCircleEnabled = value == true
+        if not fovCircleEnabled and fovCircle then
+            fovCircle.Visible = false
+        end
+    end,
+})
+
+fovSlider = combatTab:CreateSlider({
+    name = "FOV Size",
+    range = {20, 600},
+    increment = 5,
+    value = FOV,
+    suffix = "px",
+    callback = function(value)
+        local n = tonumber(value)
+        if n then
+            FOV = math.clamp(math.floor(n + 0.5), 20, 600)
+            if fovCircle then fovCircle.Radius = FOV end
+        end
+    end,
+})
+
+combatTab:CreateButton({
+    name = "Switch Target (Head/Body)",
+    callback = function()
+        cycleTarget()
+    end,
+})
+
+triggerToggle = combatTab:CreateToggle({
+    name = "Triggerbot",
+    value = triggerbotEnabled,
+    callback = function(value)
+        triggerbotEnabled = value == true
+    end,
+})
+
+combatTab:CreateButton({
+    name = "Self Destruct",
+    callback = function()
+        cleanup()
+        window:Unload()
+    end,
+})
+
+-- Combat keybinds (Rayfield Gen2: tab-level)
+combatTab:CreateKeybind({
+    name = "Toggle Silent Aim",
+    value = Enum.KeyCode.B,
+    callback = function()
+        if destroyed or not silentToggle then return end
+        silentToggle:Set(not silentAimEnabled)
+    end,
+})
+
+combatTab:CreateKeybind({
+    name = "Toggle FOV Circle",
+    value = Enum.KeyCode.H,
+    callback = function()
+        if destroyed or not fovToggle then return end
+        fovToggle:Set(not fovCircleEnabled)
+    end,
+})
+
+combatTab:CreateKeybind({
+    name = "Switch Target",
+    value = Enum.KeyCode.F,
+    callback = function()
+        if destroyed then return end
+        cycleTarget()
+    end,
+})
+
+combatTab:CreateKeybind({
+    name = "Toggle Triggerbot",
+    value = Enum.KeyCode.V,
+    callback = function()
+        if destroyed or not triggerToggle then return end
+        triggerToggle:Set(not triggerbotEnabled)
+    end,
+})
+
+combatTab:CreateKeybind({
+    name = "Self Destruct",
+    value = Enum.KeyCode.End,
+    callback = function()
+        if destroyed then return end
+        cleanup()
+        window:Unload()
+    end,
+})
+
+-- ==================== LASERS AND ESP TAB ====================
+wallhackToggle = visualsTab:CreateToggle({
+    name = "Outline ESP",
+    value = WALLHACK_ENABLED,
+    callback = function(value)
+        WALLHACK_ENABLED = value == true
+        if not WALLHACK_ENABLED then
+            for _, h in pairs(highlights) do
+                pcall(function() h.Enabled = false end)
+            end
+        end
+    end,
+})
+
+laserToggle = visualsTab:CreateToggle({
+    name = "Laser",
+    value = laserEnabled,
+    callback = function(value)
+        laserEnabled = value == true
+        if not laserEnabled then setLaserVisible(false) end
+    end,
+})
+
+crosshairToggle = visualsTab:CreateToggle({
+    name = "Crosshair",
+    value = crosshairEnabled,
+    callback = function(value)
+        crosshairEnabled = value == true
+        if not crosshairEnabled then setCrosshairVisible(false) end
+    end,
+})
+
+infAmmoToggle = visualsTab:CreateToggle({
+    name = "Inf Ammo (best effort)",
+    value = infAmmoEnabled,
+    callback = function(value)
+        infAmmoEnabled = value == true
+        if infAmmoEnabled then
+            pcall(applyInfAmmo)
+        end
+    end,
+})
+
+visualsTab:CreateKeybind({
+    name = "Toggle Laser",
+    value = Enum.KeyCode.X,
+    callback = function()
+        if destroyed or not laserToggle then return end
+        laserToggle:Set(not laserEnabled)
+    end,
+})
+
+visualsTab:CreateKeybind({
+    name = "Toggle Crosshair",
+    value = Enum.KeyCode.C,
+    callback = function()
+        if destroyed or not crosshairToggle then return end
+        crosshairToggle:Set(not crosshairEnabled)
+    end,
+})
+
+visualsTab:CreateKeybind({
+    name = "Toggle ESP",
+    value = Enum.KeyCode.G,
+    callback = function()
+        if destroyed or not wallhackToggle then return end
+        wallhackToggle:Set(not WALLHACK_ENABLED)
+    end,
+})
+
+local function onDeath()
+    hideAllDrawings()
+    currentGunPoint = nil
+    targetPart = nil
+end
+
+localPlayer.CharacterAdded:Connect(function(char)
+    character = char
+    hideAllDrawings()
+    currentGunPoint = nil
+    targetPart = nil
+    task.wait(0.5)
+    rayParams.FilterDescendantsInstances = {character}
+    camera = Workspace.CurrentCamera or camera
+    updateGunPoint()
+    local hum = char:WaitForChild("Humanoid", 5) or char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.Died:Connect(onDeath) end
+    char.ChildAdded:Connect(function(child)
+        if child:IsA("Tool") or child:IsA("Model") then
+            task.wait(0.1)
+            pcall(updateGunPoint)
+        end
+    end)
+end)
+
+if character then
+    local hum = character:FindFirstChildOfClass("Humanoid")
+    if hum then hum.Died:Connect(onDeath) end
+end
+
+renderConn = RunService.RenderStepped:Connect(function()
+    if destroyed then return end
+
+    camera = Workspace.CurrentCamera or camera
+    if not camera then return end
+
+    -- Wallhack
+    if WALLHACK_ENABLED then
+        for targetPlayer, highlight in pairs(highlights) do
+            local char = targetPlayer.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            local hum = char and char:FindFirstChild("Humanoid")
+            if not (char and root and hum and hum.Health > 0) then
+                highlight.Enabled = false
+                continue
+            end
+            highlight.Adornee = char
+            highlight.Enabled = true
+            local visible = isTargetVisible(char)
+            local color = visible and VISIBLE_COLOR or HIDDEN_COLOR
+            highlight.FillColor = color
+            highlight.OutlineColor = color
+        end
+    else
+        for _, highlight in pairs(highlights) do
+            highlight.Enabled = false
+        end
+    end
+
+    pcall(function()
+        -- FOV круг
+        if silentAimEnabled and fovCircleEnabled and fovCircle then
+            fovCircle.Position = getAimCenter()
+            fovCircle.Radius = FOV
+            fovCircle.Color = FOV_COLOR
+            fovCircle.Visible = true
+        elseif fovCircle then
+            fovCircle.Visible = false
+        end
+
+        -- Silent aim target
+        if silentAimEnabled then
+            updateTarget()
+        else
+            targetPart = nil
+        end
+
+        local needsAimRay = laserEnabled or crosshairEnabled or triggerbotEnabled
+        if not needsAimRay then
+            setLaserVisible(false)
+            setCrosshairVisible(false)
+            return
+        end
+
+        local origin, dir = getAimRay()
+        if not origin or not dir then
+            setLaserVisible(false)
+            setCrosshairVisible(false)
+            return
+        end
+
+        local hit = Workspace:Raycast(origin, dir * 5000, rayParams)
+        local targetPos = (hit and hit.Position) or (origin + dir * 5000)
+
+        local screenFrom, fromOnScreen = worldToScreen(origin)
+        local screenTo, toOnScreen = worldToScreen(targetPos)
+
+        local color = Color3.fromRGB(255, 150, 0)
+        local hitPlayerModel = nil
+        if hit and hit.Instance then
+            hitPlayerModel = getPlayerFromPart(hit.Instance)
+            if hitPlayerModel then
+                color = Color3.fromRGB(0, 255, 0)
+            else
+                color = Color3.fromRGB(255, 50, 50)
+            end
+        end
+
+        if crosshairEnabled and toOnScreen then
+            for _, circle in ipairs(crosshairParts) do
+                circle.Position = screenTo
+                circle.Color = color
+                circle.Visible = true
+            end
+        else
+            setCrosshairVisible(false)
+        end
+
+        if laserEnabled and (fromOnScreen or toOnScreen) then
+            setDrawingColor(color)
+            for _, line in ipairs(laserLines) do
+                line.From = screenFrom
+                line.To = screenTo
+                line.Visible = true
+            end
+        else
+            setLaserVisible(false)
+        end
+
+        -- Triggerbot: fires when the aimed ray hits a living player model
+        if triggerbotEnabled and hitPlayerModel then
+            local hum = hitPlayerModel:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 then
+                local now = os.clock()
+                if (now - triggerLastFire) >= 0.08 then
+                    triggerLastFire = now
+                    triggerClick()
+                end
+            end
+        end
+    end)
+end)
+
+window:Notify({
+    title = "GUYOUY Overlay",
+    content = "Loaded. Combat/Visuals tabs ready. Keybinds: B H F V X C G END.",
+    duration = 4,
+})
